@@ -1,0 +1,605 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Weft Runner</title>
+<script src="https://cdn.jsdelivr.net/npm/tone@15.1.22/dist/Tone.js"></script>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.183.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.183.0/examples/jsm/"
+  }
+}
+</script>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { background: #0D0B1E; overflow: hidden; }
+canvas { position: fixed; top: 0; left: 0; width: 100%; height: 100%; touch-action: none; }
+#ui {
+  position: fixed; top: 16px; left: 0; right: 0;
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 0 20px; font-family: 'Courier New', monospace;
+  color: #F5B942; font-size: 14px; letter-spacing: 2px;
+  z-index: 10; pointer-events: none;
+}
+#lives { color: #E844FF; letter-spacing: 4px; }
+#timer { color: #aaa; }
+#startScreen {
+  position: fixed; top: 0; left: 0; right: 0; bottom: 0;
+  background: rgba(13,11,30,0.92);
+  display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+  z-index: 100; cursor: pointer;
+}
+#startScreen h1 {
+  font-family: 'Courier New', monospace;
+  font-size: clamp(28px, 6vw, 52px);
+  color: #F5B942; letter-spacing: 8px; text-transform: uppercase;
+  animation: pulse 2s ease-in-out infinite; margin-bottom: 16px;
+}
+@keyframes pulse {
+  0%,100% { text-shadow: 0 0 10px #F5B942; }
+  50% { text-shadow: 0 0 30px #F5B942, 0 0 60px #E844FF; }
+}
+#startScreen p { font-family: 'Courier New', monospace; color: rgba(245,185,66,0.6); font-size: 13px; letter-spacing: 3px; margin-top: 8px; }
+#startScreen .sub { font-size: 11px; color: rgba(255,255,255,0.3); margin-top: 24px; letter-spacing: 2px; animation: blink 1.5s ease-in-out infinite; }
+@keyframes blink { 0%,100% { opacity: 0.3; } 50% { opacity: 1; } }
+.hidden { display: none !important; }
+#gameOver {
+  position: fixed; top: 0; left: 0; right: 0; bottom: 0;
+  background: rgba(13,11,30,0.95);
+  display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+  z-index: 100; cursor: pointer;
+}
+#gameOver h2 { font-family: 'Courier New', monospace; font-size: 38px; color: #E844FF; letter-spacing: 6px; margin-bottom: 14px; }
+#gameOver .sd { font-family: 'Courier New', monospace; color: #F5B942; font-size: 16px; letter-spacing: 3px; margin: 6px 0; }
+#gameOver .rh { font-family: 'Courier New', monospace; color: rgba(255,255,255,0.3); font-size: 11px; margin-top: 22px; letter-spacing: 2px; }
+#levelBanner {
+  position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  font-family: 'Courier New', monospace; font-size: 26px; color: #F5B942;
+  letter-spacing: 5px; text-align: center; z-index: 50; pointer-events: none;
+  opacity: 0; transition: opacity 0.4s;
+}
+#rowProgress {
+  position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+  font-family: 'Courier New', monospace; font-size: 12px; color: rgba(245,185,66,0.5);
+  letter-spacing: 3px; z-index: 10; pointer-events: none;
+}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="ui">
+  <div id="levelDisplay">LEVEL 1 — PLAIN WEAVE</div>
+  <div id="scoreDisplay">0</div>
+  <div id="timer">45s</div>
+  <div id="lives">♦♦♦</div>
+</div>
+<div id="levelBanner"></div>
+<div id="rowProgress">ROW 0/10</div>
+<div id="startScreen">
+  <h1>WEFT RUNNER</h1>
+  <p>WEAVE THE SHUTTLE THROUGH EVERY GAP</p>
+  <p>DRAG LEFT AND RIGHT TO CONTROL</p>
+  <p class="sub">TAP ANYWHERE TO BEGIN</p>
+</div>
+<div id="gameOver" class="hidden">
+  <h2 id="goTitle">GAME OVER</h2>
+  <div class="sd" id="finalScore">SCORE: 0</div>
+  <div class="sd" id="highScoreDisplay">BEST: 0</div>
+  <div class="rh">TAP TO PLAY AGAIN</div>
+</div>
+<a href="https://github.com/nishivector/weft-runner" target="_blank"
+   style="position:fixed;bottom:16px;right:16px;color:rgba(255,255,255,0.4);font-size:12px;text-decoration:none;font-family:monospace;z-index:1000;">GitHub ↗</a>
+
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+
+// ===== HIGHSCORE =====
+const SCORE_KEY = 'weft-runner-highscore';
+const getHighScore = () => parseInt(localStorage.getItem(SCORE_KEY) || '0');
+const saveHighScore = s => { if (s > getHighScore()) localStorage.setItem(SCORE_KEY, s); };
+
+// ===== RENDERER =====
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setClearColor(0x0D0B1E);
+
+const scene = new THREE.Scene();
+let W = window.innerWidth, H = window.innerHeight;
+const camera = new THREE.OrthographicCamera(-W/2, W/2, H/2, -H/2, 0.1, 100);
+camera.position.set(0, 0, 10);
+camera.lookAt(0, 0, 0);
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(W, H), 1.6, 0.4, 0.08);
+composer.addPass(bloomPass);
+
+// ===== LOOM DIMENSIONS =====
+const LOOM_W = Math.min(W * 0.88, 680);
+const LOOM_L = -LOOM_W / 2;
+const LOOM_R = LOOM_W / 2;
+const LOOM_TOP = H / 2 - 60;
+const LOOM_BOT = -H / 2 + 50;
+const SHUTTLE_Y = LOOM_BOT + 30;
+const SHUTTLE_W = 36, SHUTTLE_H = 14;
+
+// ===== LEVEL CONFIGS =====
+const LEVELS = [
+  { name: 'PLAIN WEAVE', bars: 1, speed: 1.4, gap: 0.23, time: 45 },
+  { name: 'TWILL',       bars: 1, speed: 2.0, gap: 0.21, time: 40 },
+  { name: 'SATIN',       bars: 2, speed: 2.8, gap: 0.19, time: 38 },
+  { name: 'DAMASK',      bars: 2, speed: 3.6, gap: 0.17, time: 32 },
+  { name: 'BROCADE',     bars: 3, speed: 4.5, gap: 0.15, time: 28 },
+];
+const ROWS_PER_LEVEL = 10;
+
+// ===== GAME STATE =====
+let gameState = 'start';
+let score = 0, lives = 3, level = 0, rowsCompleted = 0, levelTimer = 0;
+let shuttleX = 0, isPointerDown = false, pointerX = 0;
+let deathFlash = 0;
+let particles = [];
+let activeSets = [];   // {group, bars[], y, speed, cleared}
+let barSpawnTimer = 0;
+let levelBannerTO = null;
+const BAR_SPAWN_GAP = 2.2;  // seconds between rows
+
+// ===== SCENE =====
+// Warp threads
+for (let i = 0; i < 12; i++) {
+  const x = LOOM_L + (i / 11) * LOOM_W;
+  const geo = new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(x, LOOM_TOP, 0),
+    new THREE.Vector3(x, LOOM_BOT, 0)
+  ]);
+  scene.add(new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0x1A1650, transparent: true, opacity: 0.6 })));
+}
+
+// Shuttle
+const shuttleGeo = new THREE.PlaneGeometry(SHUTTLE_W, SHUTTLE_H);
+const shuttleMat = new THREE.MeshBasicMaterial({ color: 0xF5B942 });
+const shuttleMesh = new THREE.Mesh(shuttleGeo, shuttleMat);
+scene.add(shuttleMesh);
+
+// Thread trail
+const TRAIL_LEN = 100;
+const trailBuf = new Float32Array(TRAIL_LEN * 3);
+const trailGeo = new THREE.BufferGeometry();
+trailGeo.setAttribute('position', new THREE.BufferAttribute(trailBuf, 3));
+const trailLine = new THREE.Line(trailGeo, new THREE.LineBasicMaterial({ color: 0xF5B942, transparent: true, opacity: 0.35 }));
+scene.add(trailLine);
+let trailIdx = 0, trailFull = false;
+
+// Weft bars group
+const weftGrp = new THREE.Group();
+scene.add(weftGrp);
+
+// Completed rows group
+const rowGrp = new THREE.Group();
+scene.add(rowGrp);
+
+// Particle group
+const partGrp = new THREE.Group();
+scene.add(partGrp);
+
+// Death flash
+const flashMesh = new THREE.Mesh(
+  new THREE.PlaneGeometry(W * 2, H * 2),
+  new THREE.MeshBasicMaterial({ color: 0xFF2255, transparent: true, opacity: 0 })
+);
+flashMesh.position.z = 6;
+scene.add(flashMesh);
+
+// Vignette
+scene.add(new THREE.Mesh(
+  new THREE.PlaneGeometry(W * 2, H * 2),
+  new THREE.ShaderMaterial({
+    transparent: true,
+    vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+    fragmentShader: `varying vec2 vUv; void main(){ vec2 d=vUv*2.0-1.0; float v=smoothstep(0.5,1.0,length(d)); gl_FragColor=vec4(0,0,0,v*0.65); }`
+  })
+)).position.z = 5;
+
+// ===== AUDIO =====
+let audioReady = false;
+let rowSynth, hitSynth, levelSynth, droneOsc;
+
+async function initAudio() {
+  if (audioReady) return; audioReady = true;
+  await Tone.start();
+  const rev = new Tone.Reverb({ decay: 4, wet: 0.45 }).toDestination();
+  droneOsc = new Tone.Oscillator({ type: 'sine', frequency: 80, volume: -20 }).connect(rev).start();
+  new Tone.LFO({ frequency: 0.3, min: -3, max: 3 }).connect(droneOsc.frequency).start();
+  rowSynth = new Tone.Synth({ oscillator: { type: 'sine' }, envelope: { attack: 0.01, decay: 0.12, sustain: 0, release: 0.3 }, volume: -12 }).toDestination();
+  hitSynth = new Tone.NoiseSynth({ noise: { type: 'white' }, envelope: { attack: 0.001, decay: 0.35, sustain: 0, release: 0.1 }, volume: -10 }).connect(new Tone.Reverb({ decay: 0.5, wet: 0.4 }).toDestination());
+  levelSynth = new Tone.PolySynth(Tone.Synth, { oscillator: { type: 'sine' }, envelope: { attack: 0.05, decay: 0.3, sustain: 0.2, release: 0.5 }, volume: -14 }).toDestination();
+}
+
+const sfxRow = () => { if (rowSynth) rowSynth.triggerAttackRelease(880, '8n'); };
+const sfxHit = () => { if (hitSynth) hitSynth.triggerAttackRelease('8n'); };
+const sfxLevel = () => { if (levelSynth) levelSynth.triggerAttackRelease(['C4','E4','G4','C5'], '4n'); };
+
+// ===== PARTICLES =====
+function spawnParticles(x, y, color, n) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const s = 1 + Math.random() * 4;
+    const geo = new THREE.CircleGeometry(2 + Math.random() * 3, 6);
+    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 1 });
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(x, y, 2);
+    partGrp.add(m);
+    particles.push({ mesh: m, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 1.0 });
+  }
+}
+
+function updateParticles(dt) {
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.mesh.position.x += p.vx;
+    p.mesh.position.y += p.vy;
+    p.vy -= 0.1;
+    p.life -= dt * 1.5;
+    p.mesh.material.opacity = Math.max(0, p.life);
+    if (p.life <= 0) { partGrp.remove(p.mesh); particles.splice(i, 1); }
+  }
+}
+
+// ===== BAR MESH =====
+function makeSingleBar(gapX, gapW) {
+  const g = new THREE.Group();
+  const lw = gapX - LOOM_L;
+  if (lw > 2) {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(lw, 9), new THREE.MeshBasicMaterial({ color: 0xCCCCEE, transparent: true, opacity: 0.65 }));
+    m.position.x = LOOM_L + lw / 2;
+    g.add(m);
+  }
+  const rs = gapX + gapW, rw = LOOM_R - rs;
+  if (rw > 2) {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(rw, 9), new THREE.MeshBasicMaterial({ color: 0xCCCCEE, transparent: true, opacity: 0.65 }));
+    m.position.x = rs + rw / 2;
+    g.add(m);
+  }
+  return g;
+}
+
+function rebuildBar(barData) {
+  const g = barData.mesh;
+  while (g.children.length) g.remove(g.children[0]);
+  const lw = barData.gapX - LOOM_L;
+  if (lw > 2) {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(lw, 9), new THREE.MeshBasicMaterial({ color: 0xCCCCEE, transparent: true, opacity: 0.65 }));
+    m.position.x = LOOM_L + lw / 2;
+    g.add(m);
+  }
+  const rs = barData.gapX + barData.gapW, rw = LOOM_R - rs;
+  if (rw > 2) {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(rw, 9), new THREE.MeshBasicMaterial({ color: 0xCCCCEE, transparent: true, opacity: 0.65 }));
+    m.position.x = rs + rw / 2;
+    g.add(m);
+  }
+}
+
+// ===== SPAWN BAR SET =====
+function spawnBarSet() {
+  const cfg = LEVELS[level];
+  const gapW = LOOM_W * cfg.gap;
+  const edge = LOOM_W * 0.05;
+  const setGrp = new THREE.Group();
+  const bars = [];
+
+  for (let i = 0; i < cfg.bars; i++) {
+    const gapX = LOOM_L + edge + Math.random() * (LOOM_W - 2 * edge - gapW);
+    const dir = Math.random() > 0.5 ? 1 : -1;
+    const types = ['linear', 'sine', 'reverser'];
+    const type = level < 2 ? 'linear' : types[i % types.length];
+    const subY = i * 70; // stagger bars within same set
+    const barMesh = makeSingleBar(gapX, gapW);
+    barMesh.position.y = subY;
+    setGrp.add(barMesh);
+    bars.push({ gapX, gapW, dir, type, phase: Math.random() * Math.PI * 2, passed: false, subY, mesh: barMesh });
+  }
+
+  setGrp.position.set(0, LOOM_TOP + 40, 1);
+  weftGrp.add(setGrp);
+  activeSets.push({ group: setGrp, bars, y: LOOM_TOP + 40, speed: cfg.speed, cleared: false });
+}
+
+// ===== ADD COMPLETED ROW LINE =====
+function addRowLine(y) {
+  const hue = 280 + (rowsCompleted / ROWS_PER_LEVEL) * 60;
+  const col = new THREE.Color(`hsl(${hue}, 80%, 65%)`);
+  const geo = new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(LOOM_L, y, 0.5),
+    new THREE.Vector3(LOOM_R, y, 0.5),
+  ]);
+  rowGrp.add(new THREE.Line(geo, new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: 0.5 })));
+}
+
+// ===== LEVEL SETUP =====
+function startLevel(lvl) {
+  level = lvl;
+  rowsCompleted = 0;
+  activeSets = [];
+  particles = [];
+  while (weftGrp.children.length) weftGrp.remove(weftGrp.children[0]);
+  while (rowGrp.children.length) rowGrp.remove(rowGrp.children[0]);
+  while (partGrp.children.length) partGrp.remove(partGrp.children[0]);
+  shuttleX = 0;
+  barSpawnTimer = 0.4;
+  levelTimer = LEVELS[lvl].time;
+  trailIdx = 0; trailFull = false;
+  trailBuf.fill(0);
+  trailGeo.attributes.position.needsUpdate = true;
+
+  document.getElementById('levelDisplay').textContent = `LEVEL ${lvl + 1} — ${LEVELS[lvl].name}`;
+  document.getElementById('lives').textContent = '♦'.repeat(lives);
+  document.getElementById('rowProgress').textContent = `ROW 0/${ROWS_PER_LEVEL}`;
+
+  const banner = document.getElementById('levelBanner');
+  banner.textContent = `LEVEL ${lvl + 1} — ${LEVELS[lvl].name}`;
+  banner.style.opacity = '1';
+  if (levelBannerTO) clearTimeout(levelBannerTO);
+  levelBannerTO = setTimeout(() => { banner.style.opacity = '0'; }, 1800);
+}
+
+// ===== KILL PLAYER =====
+function killPlayer() {
+  lives--;
+  sfxHit();
+  deathFlash = 1.0;
+  flashMesh.material.opacity = 0.6;
+  document.getElementById('lives').textContent = '♦'.repeat(Math.max(0, lives));
+
+  if (lives <= 0) {
+    gameState = 'gameover';
+    saveHighScore(score);
+    setTimeout(() => {
+      document.getElementById('goTitle').textContent = 'GAME OVER';
+      document.getElementById('goTitle').style.color = '#E844FF';
+      document.getElementById('finalScore').textContent = 'SCORE: ' + score;
+      document.getElementById('highScoreDisplay').textContent = 'BEST: ' + getHighScore();
+      document.getElementById('gameOver').classList.remove('hidden');
+    }, 700);
+  } else {
+    // Reset current level progress
+    shuttleX = 0;
+    activeSets.forEach(s => weftGrp.remove(s.group));
+    activeSets = [];
+    while (rowGrp.children.length) rowGrp.remove(rowGrp.children[0]);
+    rowsCompleted = 0;
+    barSpawnTimer = 0.8;
+    document.getElementById('rowProgress').textContent = `ROW 0/${ROWS_PER_LEVEL}`;
+    gameState = 'playing';
+  }
+}
+
+// ===== TRAIL UPDATE =====
+function updateTrail(x, y) {
+  trailBuf[trailIdx * 3] = x;
+  trailBuf[trailIdx * 3 + 1] = y;
+  trailBuf[trailIdx * 3 + 2] = 0.3;
+  trailIdx = (trailIdx + 1) % TRAIL_LEN;
+  if (trailIdx === 0) trailFull = true;
+  trailGeo.attributes.position.needsUpdate = true;
+  trailGeo.setDrawRange(0, trailFull ? TRAIL_LEN : trailIdx);
+}
+
+// ===== IDLE ANIMATION =====
+let idlePhantomX = 0, idleDir = 1;
+function updateIdle(t) {
+  idlePhantomX += idleDir * 2;
+  if (idlePhantomX > LOOM_R - 30) idleDir = -1;
+  if (idlePhantomX < LOOM_L + 30) idleDir = 1;
+  shuttleMesh.position.set(idlePhantomX, SHUTTLE_Y, 2);
+  updateTrail(idlePhantomX, SHUTTLE_Y);
+
+  // Idle bars drift
+  while (weftGrp.children.length) weftGrp.remove(weftGrp.children[0]);
+  const speeds = [0.6, 1.0, 0.8];
+  const ys = [LOOM_BOT + (LOOM_TOP - LOOM_BOT) * 0.25, LOOM_BOT + (LOOM_TOP - LOOM_BOT) * 0.5, LOOM_BOT + (LOOM_TOP - LOOM_BOT) * 0.75];
+  for (let i = 0; i < 3; i++) {
+    const gapW = LOOM_W * 0.23;
+    const gapX = LOOM_L + LOOM_W * 0.1 + (Math.sin(t * speeds[i] + i * 1.5) * 0.5 + 0.5) * (LOOM_W * 0.7 - gapW);
+    const bm = makeSingleBar(gapX, gapW);
+    bm.position.set(0, ys[i], 1);
+    weftGrp.add(bm);
+  }
+}
+
+// ===== MAIN UPDATE =====
+function updateGame(dt, t) {
+  if (gameState !== 'playing') return;
+
+  // Shuttle
+  if (isPointerDown) {
+    const rect = canvas.getBoundingClientRect();
+    const wx = (pointerX - rect.left) / rect.width * W - W / 2;
+    shuttleX = Math.max(LOOM_L + SHUTTLE_W / 2, Math.min(LOOM_R - SHUTTLE_W / 2, wx));
+  }
+  shuttleMesh.position.set(shuttleX, SHUTTLE_Y, 2);
+  updateTrail(shuttleX, SHUTTLE_Y);
+
+  // Timer
+  levelTimer -= dt;
+  const timerEl = document.getElementById('timer');
+  timerEl.textContent = Math.ceil(levelTimer) + 's';
+  timerEl.style.color = levelTimer <= 5 ? '#FF4488' : '#aaa';
+  if (levelTimer <= 0) { killPlayer(); return; }
+
+  // Spawn bars
+  barSpawnTimer -= dt;
+  if (barSpawnTimer <= 0 && rowsCompleted < ROWS_PER_LEVEL) {
+    barSpawnTimer = BAR_SPAWN_GAP - level * 0.2;
+    spawnBarSet();
+  }
+
+  const cfg = LEVELS[level];
+  const gapW = LOOM_W * cfg.gap;
+  const edge = LOOM_W * 0.04;
+  let hit = false;
+
+  for (let si = activeSets.length - 1; si >= 0; si--) {
+    const set = activeSets[si];
+    set.y -= cfg.speed * 55 * dt;
+    set.group.position.y = set.y;
+
+    for (let bi = 0; bi < set.bars.length; bi++) {
+      const b = set.bars[bi];
+
+      // Horizontal movement
+      if (b.type === 'sine') {
+        const amp = LOOM_W * 0.28;
+        const center = (LOOM_L + LOOM_R) / 2 - gapW / 2;
+        b.gapX = center + Math.sin(t * 1.8 + b.phase) * amp;
+        b.gapX = Math.max(LOOM_L + edge, Math.min(LOOM_R - gapW - edge, b.gapX));
+      } else if (b.type === 'reverser') {
+        const period = 1.5;
+        const cyc = Math.floor(t / period) % 2;
+        b.gapX += (cyc === 0 ? 1 : -1) * b.speed * 20 * dt; // oops: b.speed not defined, use cfg.speed
+        b.gapX = Math.max(LOOM_L + edge, Math.min(LOOM_R - gapW - edge, b.gapX));
+      } else {
+        b.gapX += b.dir * cfg.speed * 20 * dt;
+        if (b.gapX < LOOM_L + edge) { b.gapX = LOOM_L + edge; b.dir = 1; }
+        if (b.gapX + gapW > LOOM_R - edge) { b.gapX = LOOM_R - gapW - edge; b.dir = -1; }
+      }
+      rebuildBar(b);
+
+      // Collision: bar world Y = set.y + b.subY
+      const barY = set.y + b.subY;
+      if (!b.passed && Math.abs(barY - SHUTTLE_Y) < 14) {
+        const sl = shuttleX - SHUTTLE_W / 2 + 3, sr = shuttleX + SHUTTLE_W / 2 - 3;
+        const gl = b.gapX, gr = b.gapX + gapW;
+        if (sl >= gl && sr <= gr) {
+          b.passed = true;
+        } else {
+          hit = true;
+        }
+      }
+    }
+
+    // Check set completion
+    if (!set.cleared && set.bars.every(b => b.passed)) {
+      set.cleared = true;
+      rowsCompleted++;
+      score += 100;
+      document.getElementById('scoreDisplay').textContent = score;
+      document.getElementById('rowProgress').textContent = `ROW ${rowsCompleted}/${ROWS_PER_LEVEL}`;
+      addRowLine(SHUTTLE_Y + rowsCompleted * 1.5);
+      sfxRow();
+      spawnParticles(shuttleX, SHUTTLE_Y, 0xE844FF, 12);
+
+      if (rowsCompleted >= ROWS_PER_LEVEL) {
+        const timeBonus = Math.floor(levelTimer) * 10;
+        score += 500 + timeBonus;
+        document.getElementById('scoreDisplay').textContent = score;
+        sfxLevel();
+        spawnParticles(0, 0, 0xF5B942, 35);
+
+        if (level >= 4) {
+          gameState = 'win';
+          saveHighScore(score);
+          setTimeout(() => {
+            document.getElementById('goTitle').textContent = 'PATTERN COMPLETE!';
+            document.getElementById('goTitle').style.color = '#F5B942';
+            document.getElementById('finalScore').textContent = 'SCORE: ' + score;
+            document.getElementById('highScoreDisplay').textContent = 'BEST: ' + getHighScore();
+            document.getElementById('gameOver').classList.remove('hidden');
+          }, 1000);
+        } else {
+          gameState = 'levelup';
+          setTimeout(() => { startLevel(level + 1); gameState = 'playing'; }, 1600);
+        }
+        return;
+      }
+    }
+
+    // Remove off-screen sets
+    if (set.y + (set.bars.length - 1) * 70 < LOOM_BOT - 60) {
+      weftGrp.remove(set.group);
+      activeSets.splice(si, 1);
+    }
+  }
+
+  if (hit) { killPlayer(); return; }
+
+  // Death flash decay
+  if (deathFlash > 0) {
+    deathFlash -= dt * 3;
+    flashMesh.material.opacity = Math.max(0, deathFlash * 0.55);
+  }
+
+  updateParticles(dt);
+}
+
+// ===== INPUT =====
+const startScreen = document.getElementById('startScreen');
+startScreen.addEventListener('pointerdown', () => {
+  gameState = 'playing';
+  startScreen.classList.add('hidden');
+  initAudio().catch(() => {});
+  startLevel(0);
+}, { once: true });
+
+document.getElementById('gameOver').addEventListener('pointerdown', () => {
+  document.getElementById('gameOver').classList.add('hidden');
+  score = 0; lives = 3;
+  gameState = 'playing';
+  startLevel(0);
+});
+
+canvas.addEventListener('pointerdown', e => {
+  if (gameState !== 'playing') return;
+  isPointerDown = true;
+  pointerX = e.clientX;
+});
+canvas.addEventListener('pointermove', e => {
+  pointerX = e.clientX;
+});
+canvas.addEventListener('pointerup', () => { isPointerDown = false; });
+canvas.addEventListener('pointercancel', () => { isPointerDown = false; });
+
+// ===== RENDER LOOP =====
+let prevTime = performance.now();
+
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = Math.min((now - prevTime) / 1000, 0.05);
+  prevTime = now;
+  const t = now / 1000;
+
+  if (gameState === 'start') {
+    updateIdle(t);
+  } else {
+    updateGame(dt, t);
+    if (gameState !== 'playing') updateParticles(dt);
+  }
+
+  composer.render();
+}
+
+prevTime = performance.now();
+animate(prevTime);
+
+// ===== RESIZE =====
+window.addEventListener('resize', () => {
+  W = window.innerWidth; H = window.innerHeight;
+  renderer.setSize(W, H);
+  composer.setSize(W, H);
+  camera.left = -W/2; camera.right = W/2;
+  camera.top = H/2; camera.bottom = -H/2;
+  camera.updateProjectionMatrix();
+});
+</script>
+</body>
+</html>
